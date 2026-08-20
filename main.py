@@ -1,154 +1,82 @@
-import os
-import json
-from typing import List
-import requests
-from bs4 import BeautifulSoup
-from Crypto.Hash import SHA256
+import logging
+import asyncio
+from typing import list
+from pydantic import BaseModel
+import openai
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type 
+from fastapi import FastAPI, Depends, HTTPException, Query
+from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Enum 
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from pgvector.sqlalchemy import vector
 
-HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
-}
-URL = "https://unjobs.org/duty_stations/cameroon"
+#Setup logging for tracking errors
+logging.basicConfig(level=logging.INF0)
+logger = logging.getLogger(__name__)
 
-# Initialize job_posts db
-JOB_POSTS_DB = "jobs.json"
+#Mocking your JobCreate schema based on the class diagram
+class JobCreate(BaseModel):
+    title: str
+    description: str
+    requiredSkills: List[str]
+  
+class EmbeddingService:
+    def __init__(self, api_key: str, model: str = "text-embedding-3-small", timeout: float = 8.0):
+        #Initialize the connection to OpenAI when the track starts
+        self.client = openai.AsyncOpenAI(api_key=api_key, timeout=timeout)
+        self.model = model
 
-def scrape_cameroon_jobs():
-    """
-    Scrapes job postings from UNjobs.org for Cameroon.
+    def format_job_text(self, job: JobCreate) -> str:
+            """Tak1.4: Formats raw texts inputs into a specific consolidated package of data."""
+            skills_str = ", ".join(job.requiredSkills)
+            #template to guide the embedded system
+            structured_text = (
+                f"Job Title: {job.title.strip()}\n"
+                f"Description: {job.description.strip()}\n"
+                f"Required Skills: {skills_str}"
+            )
+            return structured_text
     
-    Args:
-        None
-    
-    Returns:
-        None
-        
-    Example:
-        
-        await scrape_cameroon_jobs()
-    
-    """
-    try:
-        # Load existing job posts from db
-        existing_job_posts: List[dict] = read_jobs_from_db()
-        print(f"Loaded {len(existing_job_posts)} existing job posts.")
-        
-        response = requests.get(URL, headers=HEADERS)
+#Retry mechanism with exponenential Backoff and retries upto four times, starting with a 2s delay to 10s delay.
+@retry(
+stop=stop_after_attempt(4),
+wait=wait_exponential(multiplier=2, min=2, max=10),
+retry=retry_if_exception_type((openai.APITimeoutError, openai.APIConnectionError, openai.RateLimitError)),
+reraise=True,
+before_sleep=lambda retry_state: logger.warning(f"API call failed. Retrying in {retry_state.next_action.sleep} seconds...")
+)
+async def get_embedding(self, text: str) -> List[float]:
+       #Call API with explicit error handling and timeout configurations.
+        try:
+          response = await self.client.embeddings.create(
+             input=[text],
+             model=self.model
+          )
+          return response.data[0].embedding
+        except openai.APITimeoutError as e:
+          logger.error(f"Task 1.2 Filure - API Timeout after configured limit: {e}")
+          raise
+        except openia.RateLimitError as e:
+          logger.error(f"Rate limit exceeded: {e}")
+          raise
+        except openai.APIStatusError as e:
+          logger.error(f"Non-retryable API Error status {e.status_code}:{e.message}")
+          raise
+        except Exception as e:
+          logger.error(f"Unexpected error encountered: {str(e)}")
+          raise
+async def main();
+        embedding_service = EmbeddingService(api_key="your-api-key-here")
+        sample_job = JobCreate(
+            title="Backend Engineer",
+            description="Looking for a python developer experienced with FastAPI and SQL database.",
+            requiredSkills=["Python", "FastAPI", "PostgreSQL"]
+        )
+        formatted_data = embedding_service.format_job_text(sample_job)
+        print(f"---Formatted Package ---\n{formatted_data}\n----------")
+        try:
+            vector = await Embedding_service.get_embedding(formatted_data)
+            print(f"Success! Vector generated. Dimensions: {len(vector)}")
+        except Exception as e:
+             print(f"Pipeline safety caught the final exception after rtries: {e}")
 
-        soup = BeautifulSoup(response.text, 'html.parser')
-
-        # Find all divs with job class
-        jobs = soup.find_all('div', class_='job')
-
-        print(f"Found {len(jobs)} job postings.")
-
-        # Create a list to store job details
-        job_details = []
-
-        # Extract details from each job listing
-        for job in jobs:
-            # Try to find the job title
-            title = job.find('a', class_='jtitle')
-            title_text = title.text.strip() if title else "Not found"
-
-            # Check if the job title_text is None so we can skip to the next job
-            if title_text == "Not found":
-                continue
-            
-            # Get job URL
-            job_url = title['href']
-
-            # Try to find the organization
-            org = job.find('br').next_sibling.strip() if job.find('br') else "Not found"
-            
-            # Try to find the closing date
-            date = job.find('time', class_='upd timeago')
-            date_text = date['datetime'] if date and 'datetime' in date.attrs else "Not found"
-
-            # Get job content
-            job_content = get_job_content(job_url)
-
-            # Create job content digest
-            job_digest = create_diget(job_content)
-
-            # Skip if job is already in db
-            if any(job['content_digest'] == job_digest for job in existing_job_posts):
-                print(f"✓ Job {title_text} is already in db.")
-                continue
-
-            # Add job to job details
-            job_details.append({
-                'title': title_text,
-                'url': job_url,
-                'organization': org,
-                'closing_date': date_text,
-                'content': job_content,
-                'content_digest': job_digest
-            })
-
-        # Check if job_details is empty
-        if len(job_details) > 0:
-            save_jobs_to_db(job_details)
-            print(f"Data saved to {JOB_POSTS_DB}")
-        else:
-            print(f"No new jobs found")
-    except Exception as e:
-        print(e)
-
-# Get full job content from job url
-def get_job_content(job_url):
-    """
-    Gets full job content from job url.
-    """
-    try:
-        response = requests.get(job_url, headers=HEADERS)
-        soup = BeautifulSoup(response.text, 'html.parser')
-        
-        job_content = soup.find('div', class_="row")
-        return job_content.text
-    except Exception as e:
-        print(e)
-
-# Create a diget of the job content for deduplication
-def create_diget(job_content):
-    """
-    Creates a diget of the job content for deduplication.
-    """
-    try:
-        hash = SHA256.new(job_content.encode('utf-8'))
-        return hash.hexdigest()
-    except Exception as e:
-        print(e)
-
-# Read jobs from db
-def read_jobs_from_db():
-    """
-    Reads jobs from db.
-    """
-    try:
-        if not os.path.exists(JOB_POSTS_DB):
-            save_jobs_to_db([])
-            return []
-        with open(JOB_POSTS_DB, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        print(e)
-
-# Save jobs to db
-def save_jobs_to_db(data: List[dict]):
-    """
-    Save jobs to db.
-    """
-    try:
-        print(f"Writing {len(data)} jobs to {JOB_POSTS_DB}...")
-        with open(JOB_POSTS_DB, 'w', encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=4)
-        print(f"✓ Data saved to {JOB_POSTS_DB}")
-    except Exception as e:
-        print(e)
-
-# Call the function to scrape the jobs
-scrape_cameroon_jobs()
-
-# if __name__ == "__main__":
-#     scrape_cameroon_jobs()
+            if (name_=="_main_")
