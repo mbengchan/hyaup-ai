@@ -48,7 +48,7 @@ def scrape_cameroon_jobs():
         # Extract details from each job listing
         for job in jobs:
             # Try to find the job title
-            title = job.find('a', class_='jtitle')
+            title = job.find('a', class_='title')
             title_text = title.text.strip() if title else "Not found"
 
             # Check if the job title_text is None so we can skip to the next job

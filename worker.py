@@ -1,7 +1,7 @@
 import time
 
 from main import scrape_cameroon_jobs
-
+from fastapi import
 #worker loop
 
 def worker():
@@ -17,7 +17,7 @@ while True:
 
 #get new jobs
     jobs = scrape_cameroon_jobs()
-print(f"found{len(jobs)}jobs.")
+     print(f"found{len(jobs)}jobs.")
 time.sleep(60)
 
 #extract field needed for embedding
